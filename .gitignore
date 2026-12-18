@@ -1,0 +1,6 @@
+/.esphome/
+/secrets.yaml
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

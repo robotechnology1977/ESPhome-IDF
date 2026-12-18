@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Dragos Poenaru (robotechnology1977)
+
+# For ESPhome 2025.11.0 with Python 3.13
+
+esphome:
+  name: elct-meters
+
+esp32:
+  board: adafruit_feather_esp32_v2
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_MBEDTLS_GCM_C: y
+
+external_components:
+  - source:
+      type: local
+      path: ./external_components
+    components: [espdm]
+
+# Enable logging
+logger:
+  level: INFO
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret ha_api_key
+
+ota:
+  - platform: esphome
+    password: !secret ha_ota_pass
+  - platform: web_server
+
+wifi:
+  networks:
+    - ssid: !secret wifi_ssid1
+      password: !secret wifi_password
+    - ssid: !secret wifi_ssid2
+      password: !secret wifi_password
+
+  # Use a static IP
+  manual_ip:
+    static_ip: 192.168.0.42
+    gateway: 192.168.0.1
+    subnet: 255.255.255.0
+    dns1: 195.58.161.123
+    dns2: 212.186.211.21
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: !secret elct_meters_ap_ssid
+    password: !secret elct_meters_ap_password
+
+captive_portal:
+
+web_server:
+  port: 80
+
+# WS281x RGB LED (NeoPixel)
+light:
+  - platform: esp32_rmt_led_strip
+    id: elctMeters_RGB_LED
+    rgb_order: GRB
+    chipset: WS2811
+    pin: GPIO0
+    num_leds: 1
+    name: "NeoPixel Light"
+
+uart:
+# Smart Meter Ladis+Gyr E450 uses 2400bps, 8E1 for MBUS interface
+# GPIO7 and GPIO8 are valid TX/RX pins on adafruit_feather_esp32_v2 —
+# ignore_pin_validation_error suppresses the false "Flash Data" warning
+# (see https://github.com/esphome/issues/issues/6022)
+  - id: uart_MBUS
+    tx_pin:
+      number: GPIO8
+      ignore_pin_validation_error: true
+    rx_pin:
+      number: GPIO7
+      ignore_pin_validation_error: true
+    baud_rate: 2400
+    rx_buffer_size: 2048 # Needed to receive the large packets send by the smart meter
+    parity: EVEN
+    data_bits: 8
+    stop_bits: 1
+# Heat-pump EM340-S1 Meter uses Addr=1, 9600bps, 8N1 for ModBus over RS485 interface
+  - id: uart_ModBus_RS485
+    tx_pin: GPIO25
+    rx_pin: GPIO26
+    baud_rate: 9600
+    parity: NONE
+    data_bits: 8
+    stop_bits: 1
+
+modbus:
+  - uart_id: uart_ModBus_RS485
+    id: ModBus_client
+
+modbus_controller:
+  - id: modbus_EM340
+    address: 0x01
+    update_interval: 3s
+    modbus_id: ModBus_client
+    command_throttle: 50ms
+
+sensor:
+# For the Ladis+Gyr E450 meter
+  - platform: template
+    id: LG_E450_active_power_plus
+    name: LG_E450_active_power_plus
+    unit_of_measurement: W
+    accuracy_decimals: 0
+    device_class: "power"
+    state_class: "measurement"
+  - platform: template
+    id: LG_E450_active_power_minus
+    name: LG_E450_active_power_minus
+    unit_of_measurement: W
+    accuracy_decimals: 0
+    device_class: "power"
+    state_class: "measurement"
+
+  - platform: template
+    id: LG_E450_active_energy_plus
+    name: LG_E450_active_energy_plus
+    unit_of_measurement: kWh
+    accuracy_decimals: 0
+    device_class: "energy"
+    state_class: "total_increasing"
+    filters:
+      - multiply: 0.001
+  - platform: template
+    id: LG_E450_active_energy_minus
+    name: LG_E450_active_energy_minus
+    unit_of_measurement: kWh
+    accuracy_decimals: 0
+    device_class: "energy"
+    state_class: "total_increasing"
+    filters:
+      - multiply: 0.001
+
+# For the EM340-S1 Meter
+  - platform: modbus_controller
+    modbus_controller_id: modbus_EM340
+    id: EM340_meter_ID
+    name: "EM340_meter_ID"
+    register_type: holding
+    address: 0x000B
+    value_type: U_WORD
+  - platform: modbus_controller
+    modbus_controller_id: modbus_EM340
+    id: EM340_grid_freq
+    name: "EM340_grid_freq"
+    register_type: holding
+    address: 0x0033
+    value_type: S_WORD
+    unit_of_measurement: Hz
+    accuracy_decimals: 1
+    device_class: "frequency"
+    state_class: "measurement"
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: modbus_EM340
+    id: EM340_energy_cons_total
+    name: "EM340_energy_cons_total"
+    register_type: holding
+    address: 0x0034
+    value_type: S_DWORD_R
+    unit_of_measurement: kWh
+    accuracy_decimals: 0
+    device_class: "energy"
+    state_class: "total_increasing"
+    filters:
+      - multiply: 0.1
+  - platform: modbus_controller
+    modbus_controller_id: modbus_EM340
+    id: EM340_actual_power_used
+    name: "EM340_actual_power_used"
+    register_type: holding
+    address: 0x0038
+    value_type: S_DWORD_R
+    unit_of_measurement: W
+    accuracy_decimals: 0
+    device_class: "power"
+    state_class: "measurement"
+    filters:
+      - multiply: 0.1
+
+# For the Ladis+Gyr E450 meter
+text_sensor:
+  - platform: template
+    id: LG_E450_timestamp
+    name: LG_E450_timestamp
+
+# Landis+Gyr E450 DLMS/COSEM over M-Bus — external component (replaces custom_component)
+espdm:
+  uart_id: uart_MBUS
+  key: !secret guek_key
+  active_power_plus: LG_E450_active_power_plus
+  active_power_minus: LG_E450_active_power_minus
+  active_energy_plus: LG_E450_active_energy_plus
+  active_energy_minus: LG_E450_active_energy_minus
+  timestamp: LG_E450_timestamp
